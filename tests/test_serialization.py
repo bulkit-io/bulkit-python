@@ -202,3 +202,21 @@ def test_populated_nested_post_fixture() -> None:
     block = channel["blocks"][0]
     assert block["media"][0]["altText"] is not None
     assert block["mediaUserTags"]["test"][0]["username"]
+
+
+def test_live_schema_drift_regressions() -> None:
+    from bulkit import Platform, Post
+
+    platform_body = payload("Platform")
+    platform_body["limits"]["media"]["minDurationSeconds"] = 0.5
+    platform_body["limits"]["media"]["maxDurationSeconds"] = 140.5
+    parsed_platform = Platform.model_validate(platform_body)
+    assert parsed_platform.limits.media is not None
+    assert parsed_platform.limits.media.min_duration_seconds == 0.5
+    assert parsed_platform.limits.media.max_duration_seconds == 140.5
+
+    post_body = payload("Post")
+    post_body["tags"] = [{"id": "tag_1", "name": "Launch", "color": "#16a34a"}]
+    parsed_post = Post.model_validate(post_body)
+    assert len(parsed_post.tags) == 1
+    assert parsed_post.tags[0].post_count is None

@@ -89,8 +89,8 @@ class MediaTypeLimits(BulkitModel):
 
 
 class MediaLimits(BulkitModel):
-    max_duration_seconds: int | None
-    min_duration_seconds: int | None
+    max_duration_seconds: float | None
+    min_duration_seconds: float | None
     min_aspect_ratio: float | None
     max_aspect_ratio: float | None
     max_pixels: int | None

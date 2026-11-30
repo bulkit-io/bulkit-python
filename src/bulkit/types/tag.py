@@ -7,4 +7,4 @@ class Tag(BulkitModel):
     id: str
     name: str
     color: str
-    post_count: int
+    post_count: int | None = None
