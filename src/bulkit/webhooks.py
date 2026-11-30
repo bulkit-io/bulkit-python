@@ -5,19 +5,33 @@ import hmac
 import json
 import re
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Sequence
+from typing import Protocol
 
 from pydantic import ValidationError
 
 from bulkit._exceptions import WebhookVerificationError
-from bulkit.types.webhook import WEBHOOK_EVENT_ADAPTER, WebhookEvent
+from bulkit.types.webhook import WEBHOOK_EVENT_ADAPTER, UnknownWebhookEvent, WebhookEvent
 
 __all__ = ["SIGNATURE_HEADER", "sign_webhook_payload", "verify_webhook"]
 
 SIGNATURE_HEADER = "x-bulkit-signature"
 DEFAULT_TOLERANCE_SECONDS = 300
 
-_TIMESTAMP_RE = re.compile(r"[0-9]+")
+# Capped well below CPython's int-string conversion limit (4300 digits), which would
+# otherwise surface as a bare ValueError instead of WebhookVerificationError.
+_TIMESTAMP_RE = re.compile(r"[0-9]{1,15}")
+_MAX_HEADER_LENGTH = 8192
+_MAX_SIGNATURES = 16
+
+
+class _HeadersMapping(Protocol):
+    """Anything with ``items()`` yielding ``(name, value)`` pairs.
+
+    Covers plain mappings, ``httpx.Headers`` and Werkzeug/Flask ``Headers``.
+    """
+
+    def items(self) -> Iterable[tuple[str, str | Sequence[str]]]: ...
 
 
 def _to_bytes(payload: str | bytes) -> bytes:
@@ -29,7 +43,7 @@ def _compute_signature(secret: str, timestamp: int, raw: bytes) -> str:
     return hmac.new(secret.encode("utf-8"), message, hashlib.sha256).hexdigest()
 
 
-def _get_header(headers: Mapping[str, str | Sequence[str]], name: str) -> str | None:
+def _get_header(headers: _HeadersMapping, name: str) -> str | None:
     lowered = name.lower()
     for key, value in headers.items():
         if key.lower() != lowered:
@@ -44,6 +58,8 @@ def _get_header(headers: Mapping[str, str | Sequence[str]], name: str) -> str | 
 
 
 def _parse_signature_header(header: str) -> tuple[int, list[str]]:
+    if len(header) > _MAX_HEADER_LENGTH:
+        raise WebhookVerificationError(f"Malformed {SIGNATURE_HEADER} header.")
     timestamp: int | None = None
     signatures: list[str] = []
     for part in header.split(","):
@@ -54,14 +70,14 @@ def _parse_signature_header(header: str) -> tuple[int, list[str]]:
             timestamp = int(value) if _TIMESTAMP_RE.fullmatch(value) else None
         elif key == "v1" and value:
             signatures.append(value)
-    if timestamp is None or not signatures:
+    if timestamp is None or not signatures or len(signatures) > _MAX_SIGNATURES:
         raise WebhookVerificationError(f"Malformed {SIGNATURE_HEADER} header.")
     return timestamp, signatures
 
 
 def verify_webhook(
     payload: str | bytes,
-    headers: Mapping[str, str | Sequence[str]],
+    headers: _HeadersMapping,
     *,
     secret: str,
     tolerance_seconds: int | None = DEFAULT_TOLERANCE_SECONDS,
@@ -108,6 +124,13 @@ def verify_webhook(
 
     try:
         return WEBHOOK_EVENT_ADAPTER.validate_python(parsed)
+    except ValidationError:
+        pass
+    # The signature is authentic, so a known event type whose payload drifted from this
+    # SDK's schema must not be rejected (a 400 would get the endpoint disabled); fall back
+    # to the generic envelope instead.
+    try:
+        return UnknownWebhookEvent.model_validate(parsed)
     except ValidationError as exc:
         raise WebhookVerificationError("Webhook body does not match the event schema.") from exc
 

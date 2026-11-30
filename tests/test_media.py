@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import threading
 from pathlib import Path
 from typing import Any, cast
 from uuid import UUID
@@ -12,7 +13,7 @@ import pytest
 import respx
 from respx.models import Call
 
-from bulkit import APIConnectionError, AsyncBulkit, Bulkit
+from bulkit import APIConnectionError, AsyncBulkit, Bulkit, BulkitError
 from conftest import BASE, KEY, error_body, payload, resolve
 
 
@@ -65,6 +66,7 @@ class NonSeekable(io.BytesIO):
         (b"x", {"file_name": "unknown.extensionxyz"}),
         (NonSeekable(b"x"), {"file_name": "video.mp4"}),
         (b"x", {"file_name": "video.mp4", "idempotency_key": "x" * 247}),
+        (b"x", {"file_name": "video.mp4", "extra_headers": {"Idempotency-Key": "x" * 247}}),
     ],
 )
 async def test_multipart_invalid_input(client: Any, data: Any, options: dict[str, Any]) -> None:
@@ -76,7 +78,9 @@ async def test_multipart_invalid_input(client: Any, data: Any, options: dict[str
 
 
 class MultipartServer:
-    def __init__(self, data: bytes, *, fail: bool = False, abort_fail: bool = False) -> None:
+    def __init__(
+        self, data: bytes, *, fail: bool = False, abort_fail: bool = False, key: str = "my-key"
+    ) -> None:
         self.data = data
         self.part_size = 3
         self.requests: list[httpx.Request] = []
@@ -84,6 +88,7 @@ class MultipartServer:
         self.fail = fail
         self.abort_fail = abort_fail
         self.aborted = False
+        self.key = key
 
     def respond(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -94,6 +99,7 @@ class MultipartServer:
                 "idempotency-key",
                 "x-sdk-default",
                 "x-injected",
+                "x-client-secret",
             ):
                 assert header not in request.headers
             number = int(request.url.path.rsplit("/", 1)[1])
@@ -102,6 +108,7 @@ class MultipartServer:
         path = request.url.path
         if request.method == "DELETE":
             assert path.endswith("/media/uploads/u")
+            assert "idempotency-key" not in request.headers
             self.aborted = True
             return (
                 httpx.Response(400, json=error_body()) if self.abort_fail else httpx.Response(204)
@@ -113,7 +120,7 @@ class MultipartServer:
                 "mimeType": "video/mp4",
                 "size": len(self.data),
             }
-            assert request.headers["idempotency-key"] == "my-key:start"
+            assert request.headers["idempotency-key"] == self.key + ":start"
             return httpx.Response(
                 200,
                 json={
@@ -130,7 +137,7 @@ class MultipartServer:
                 json=[{"partNumber": n, "url": f"https://storage.test/part/{n}"} for n in numbers],
             )
         assert path.endswith("/complete")
-        assert request.headers["idempotency-key"] == "my-key:complete"
+        assert request.headers["idempotency-key"] == self.key + ":complete"
         assert b"".join(self.chunks[n] for n in sorted(self.chunks)) == self.data
         return httpx.Response(200, json=payload("MediaItem"))
 
@@ -180,7 +187,13 @@ async def test_multipart(
     server = MultipartServer(data)
     http: Any = (httpx.AsyncClient if asynchronous else httpx.Client)(
         transport=httpx.MockTransport(server.respond),
-        headers={"Authorization": "injected", "x-api-key": "injected", "x-injected": "secret"},
+        headers={
+            "Authorization": "Bearer wrong",
+            "x-api-key": "injected",
+            "x-injected": "secret",
+            "X-Client-Secret": "leak",
+            "Idempotency-Key": "injected",
+        },
     )
     cls: Any = AsyncBulkit if asynchronous else Bulkit
     sdk = cls(
@@ -270,3 +283,121 @@ async def test_async_cancellation_aborts() -> None:
             with pytest.raises(asyncio.CancelledError):
                 await task
     assert server.aborted
+
+
+@pytest.mark.parametrize("numbers", [[1], [1, 2, 3], [1, 1]])
+async def test_multipart_invalid_signed_part_numbers(client: Any, numbers: list[int]) -> None:
+    server = MultipartServer(b"abcdef")
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/parts"):
+            server.requests.append(request)
+            return httpx.Response(
+                200,
+                json=[{"partNumber": n, "url": f"https://storage.test/part/{n}"} for n in numbers],
+            )
+        return server.respond(request)
+
+    with respx.mock(assert_all_called=True) as router:
+        router.route().mock(side_effect=respond)
+        with pytest.raises(BulkitError, match="part number"):
+            await resolve(
+                client.media.upload_multipart(
+                    server.data, file_name="video.mp4", idempotency_key="my-key"
+                )
+            )
+    assert server.aborted
+    assert not server.chunks
+    assert not any(r.url.path.endswith("/complete") for r in server.requests)
+
+
+class ShortReader(io.BytesIO):
+    def read(self, size: int | None = -1) -> bytes:
+        return super().read(2 if size is None or size < 0 else min(size, 2))
+
+
+async def test_multipart_short_reads(client: Any) -> None:
+    data = b"abcdefghijk"
+    stream = ShortReader(b"prefix" + data)
+    stream.seek(6)
+    server = MultipartServer(data)
+    with respx.mock(assert_all_called=True) as router:
+        router.route().mock(side_effect=server.respond)
+        await resolve(
+            client.media.upload_multipart(stream, file_name="video.mp4", idempotency_key="my-key")
+        )
+    assert b"".join(server.chunks[n] for n in sorted(server.chunks)) == data
+    assert stream.tell() == 6
+    assert not server.aborted
+
+
+@pytest.mark.parametrize("fail", [False, True])
+@pytest.mark.parametrize("key", ["my-key", "x" * 246])
+async def test_multipart_header_idempotency_key(client: Any, fail: bool, key: str) -> None:
+    server = MultipartServer(b"abc", fail=fail, key=key)
+    headers = {"iDeMpOtEnCy-KeY": key, "x-extra": "retained"}
+    with respx.mock(assert_all_called=True) as router:
+        router.route().mock(side_effect=server.respond)
+        if fail:
+            with pytest.raises(APIConnectionError):
+                await resolve(
+                    client.media.upload_multipart(
+                        b"abc", file_name="video.mp4", extra_headers=headers
+                    )
+                )
+        else:
+            await resolve(
+                client.media.upload_multipart(b"abc", file_name="video.mp4", extra_headers=headers)
+            )
+    assert headers == {"iDeMpOtEnCy-KeY": key, "x-extra": "retained"}
+    assert server.aborted is fail
+    for request in server.requests:
+        if request.url.host != "storage.test":
+            assert request.headers["x-extra"] == "retained"
+
+
+async def test_async_cancel_during_stream_read_restores_after_thread() -> None:
+    entered = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+
+    class BlockingReader(io.BytesIO):
+        def read(self, size: int | None = -1) -> bytes:
+            entered.set()
+            if not release.wait(timeout=5):
+                raise TimeoutError("Test did not release the reader thread")
+            try:
+                return super().read(size)
+            finally:
+                finished.set()
+
+    stream = BlockingReader(b"prefixabcdef")
+    stream.seek(6)
+    server = MultipartServer(b"abcdef")
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(server.respond)) as http,
+        AsyncBulkit(api_key=KEY, http_client=http) as sdk,
+    ):
+        task = asyncio.create_task(
+            sdk.media.upload_multipart(stream, file_name="video.mp4", idempotency_key="my-key")
+        )
+        try:
+            assert await asyncio.to_thread(entered.wait, 2)
+            task.cancel()
+            # The upload must remain pending until its cursor-moving thread is
+            # finished; restoring early lets that thread overwrite the cursor.
+            done, _ = await asyncio.wait({task}, timeout=0.05)
+            assert not done
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, timeout=3)
+            assert finished.is_set()
+            assert stream.tell() == 6
+            assert server.aborted
+            assert not any(r.url.path.endswith("/complete") for r in server.requests)
+        finally:
+            release.set()
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            await asyncio.to_thread(finished.wait, 2)

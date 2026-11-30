@@ -4,7 +4,7 @@ import inspect
 import json
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 import respx
@@ -24,24 +24,36 @@ SPEC: dict[str, Any] = json.loads(
 )
 
 
-def sample(schema: dict[str, Any]) -> Any:
+def sample(schema: dict[str, Any], *, refs: tuple[str, ...] = ()) -> Any:
     """Build a small canonical wire payload from the checked-in API contract."""
     if "$ref" in schema:
-        return sample(SPEC["components"]["schemas"][schema["$ref"].rsplit("/", 1)[1]])
-    if schema.get("nullable"):
-        return None
+        name = schema["$ref"].rsplit("/", 1)[1]
+        return sample(SPEC["components"]["schemas"][name], refs=(*refs, name))
     if "allOf" in schema:
         result: dict[str, Any] = {}
         for part in schema["allOf"]:
-            result.update(sample(part))
+            result.update(sample(part, refs=refs))
         return result
+    for union in ("anyOf", "oneOf"):
+        if union in schema:
+            return sample(
+                next(part for part in schema[union] if part.get("type") != "null"), refs=refs
+            )
     if "enum" in schema:
         return schema["enum"][0]
     kind = schema.get("type")
     if kind == "array":
-        return []
+        item = schema["items"]
+        name = item.get("$ref", "").rsplit("/", 1)[-1]
+        return [] if name and refs.count(name) >= 2 else [sample(item, refs=refs)]
     if kind == "object" or "properties" in schema:
-        return {key: sample(value) for key, value in schema.get("properties", {}).items()}
+        result = {
+            key: sample(value, refs=refs) for key, value in schema.get("properties", {}).items()
+        }
+        additional = schema.get("additionalProperties")
+        if isinstance(additional, dict):
+            result["test"] = sample(cast("dict[str, Any]", additional), refs=refs)
+        return result
     if kind in ("integer", "number"):
         return 1
     if kind == "boolean":
@@ -50,7 +62,7 @@ def sample(schema: dict[str, Any]) -> Any:
 
 
 def payload(name: str, **overrides: Any) -> dict[str, Any]:
-    result: dict[str, Any] = sample(SPEC["components"]["schemas"][name])
+    result: dict[str, Any] = sample({"$ref": f"#/components/schemas/{name}"})
     result.update(overrides)
     return result
 

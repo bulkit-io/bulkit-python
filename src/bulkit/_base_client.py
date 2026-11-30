@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import random
+import re
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
@@ -105,8 +106,8 @@ def encode_query(query: Query | None, extra_query: Query | None = None) -> list[
     for key, value in merged.items():
         if value is None or isinstance(value, NotGiven):
             continue
-        if isinstance(value, (list, tuple)):
-            for item in cast("list[object] | tuple[object, ...]", value):
+        if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+            for item in cast("Sequence[object]", value):
                 if item is None or isinstance(item, NotGiven):
                     continue
                 pairs.append((key, _encode_query_value(item)))
@@ -181,8 +182,13 @@ def _parse_response(response: httpx.Response, cast_to: type[T] | TypeAdapter[T] 
     if cast_to is type(None):
         return None
     decoded = _decode_success_body(response)
-    if cast_to is None or decoded is None:
+    if cast_to is None:
         return decoded
+    if decoded is None:
+        raise APIResponseValidationError(
+            "Expected a JSON response body, got an empty response.",
+            http_response=response,
+        )
     try:
         return _validate(decoded, cast_to)
     except ValidationError as exc:
@@ -210,6 +216,9 @@ def _item_parser(item_type: type[T]) -> Callable[[Any], T]:
 # ---------------------------------------------------------------------------
 
 
+_API_KEY_RE = re.compile(r"[\x21-\x7e]+")
+
+
 def _resolve_api_key(api_key: str | None) -> str:
     resolved = api_key if api_key is not None else os.environ.get("BULKIT_API_KEY")
     resolved = resolved.strip() if resolved is not None else ""
@@ -217,6 +226,9 @@ def _resolve_api_key(api_key: str | None) -> str:
         raise BulkitError(
             "Missing API key. Pass `api_key` or set the BULKIT_API_KEY environment variable."
         )
+    if not _API_KEY_RE.fullmatch(resolved):
+        # Never echo the key itself: it may be a real credential with a stray character.
+        raise BulkitError("API key contains invalid characters.")
     return resolved
 
 
@@ -372,6 +384,8 @@ class _BaseClient(Generic[_HttpxClientT]):
             key = _find_header(options.get("extra_headers"), "Idempotency-Key")
         if key is None:
             key = str(uuid.uuid4())
+        elif not key:
+            raise ValueError("idempotency_key must not be empty.")
         if len(key) > MAX_IDEMPOTENCY_KEY_LENGTH:
             raise ValueError(
                 f"idempotency_key must be at most {MAX_IDEMPOTENCY_KEY_LENGTH} characters "

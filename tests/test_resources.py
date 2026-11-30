@@ -182,7 +182,8 @@ async def test_all_endpoints(client: Any, endpoint: Endpoint, raw: bool) -> None
             assert len(result) == 1
             assert result[0].model_dump(by_alias=True) == body[0]
         elif "data" in body:
-            assert result.data == []
+            assert len(result.data) == len(body["data"])
+            assert [item.model_dump(by_alias=True) for item in result.data] == body["data"]
         else:
             assert result.model_dump(by_alias=True) == body
         assert route.call_count == 1

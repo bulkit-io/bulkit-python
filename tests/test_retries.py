@@ -23,6 +23,18 @@ from conftest import BASE, error_body, resolve
 METHODS = ["GET", "POST", "PUT", "DELETE"]
 
 
+@pytest.mark.parametrize("verb", ["POST", "PUT"])
+@pytest.mark.parametrize(
+    "options", [{"idempotency_key": ""}, {"extra_headers": {"Idempotency-Key": ""}}]
+)
+async def test_empty_idempotency_key(client: Any, verb: str, options: dict[str, Any]) -> None:
+    with respx.mock(assert_all_called=False) as router:
+        router.route().respond(200)
+        with pytest.raises(ValueError, match="empty"):
+            await resolve(client.request(verb, "/probe", **options))
+        assert not router.calls
+
+
 @pytest.mark.parametrize("verb", METHODS)
 @pytest.mark.parametrize(
     "status,code",

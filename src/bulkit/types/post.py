@@ -149,6 +149,19 @@ def _serialize_struct(
     aliases: Mapping[str, str],
 ) -> dict[str, Any]:
     """Serialize a known struct while keeping user-controlled map keys intact."""
+    unexpected = [key for key in value if key not in aliases]
+    if unexpected:
+        snake_case_keys = {alias: key for key, alias in aliases.items()}
+        details: list[str] = []
+        for key in unexpected:
+            detail = repr(key)
+            if key in snake_case_keys:
+                detail += f" (did you mean {snake_case_keys[key]!r}?)"
+            details.append(detail)
+        expected = ", ".join(repr(key) for key in aliases)
+        raise ValueError(
+            f"Unexpected key(s) in request payload: {', '.join(details)}. Expected keys: {expected}"
+        )
     result: dict[str, Any] = {}
     for key, alias in aliases.items():
         item = value.get(key, NOT_GIVEN)

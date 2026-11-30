@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 import respx
 
-from bulkit import NOT_GIVEN, OMIT
+from bulkit import NOT_GIVEN, OMIT, APIResponseValidationError
 from bulkit._base_client import encode_path_param, encode_query
 from conftest import BASE, payload, resolve
 
@@ -119,3 +119,86 @@ async def test_forward_compatible_model(client: Any) -> None:
         post = await resolve(client.posts.retrieve("p"))
         assert post.status == "future_status"
         assert not hasattr(post, "future_field")
+
+
+@pytest.mark.parametrize("operation", ["create", "update", "revise"])
+@pytest.mark.parametrize(
+    "location,bad,hint",
+    [
+        ("channel", "channelId", "channel_id"),
+        ("channel", "postType", "post_type"),
+        ("channel", "unknown_channel", "channel_id"),
+        ("block", "mediaIds", "media_ids"),
+        ("block", "mediaAltText", "media_alt_text"),
+        ("block", "mediaUserTags", "media_user_tags"),
+        ("block", "unknown_block", "content"),
+        ("tag", "unknown_tag", "username"),
+    ],
+)
+async def test_unexpected_post_struct_keys(
+    client: Any, operation: str, location: str, bad: str, hint: str
+) -> None:
+    block: dict[str, Any] = {"content": "hello"}
+    channel: dict[str, Any] = {"channel_id": "c", "blocks": [block]}
+    if location == "channel":
+        channel[bad] = "wrong"
+    elif location == "block":
+        block[bad] = []
+    else:
+        block["media_user_tags"] = {"m": [{"username": "ada", bad: True}]}
+    options: dict[str, Any] = {"channels": [channel]}
+    if operation != "revise":
+        options["intent"] = "draft"
+    args = () if operation == "create" else ("p",)
+    with respx.mock(assert_all_called=False) as router:
+        router.route().respond(200)
+        with pytest.raises(ValueError) as caught:
+            await resolve(getattr(client.posts, operation)(*args, **options))
+        message = str(caught.value)
+        # Revision blocks deliberately permit only content, so the enclosing
+        # forbidden media_user_tags field is reported before inspecting its tags.
+        expected = "media_user_tags" if operation == "revise" and location == "tag" else bad
+        assert expected in message
+        if operation != "revise" or (location == "channel" and bad != "postType"):
+            assert hint in message
+        assert not router.calls
+
+
+def test_query_expands_general_sequence_but_not_binary_or_text() -> None:
+    assert encode_query({"part": range(1, 4)}) == [("part", "1"), ("part", "2"), ("part", "3")]
+    for value in ("abc", b"abc", bytearray(b"abc")):
+        assert encode_query({"value": value}) == [("value", str(value))]
+
+
+@pytest.mark.parametrize("resource", ["posts", "channels"])
+async def test_empty_typed_response_rejected(client: Any, resource: str) -> None:
+    path = "/posts/p" if resource == "posts" else "/channels"
+    with respx.mock(assert_all_called=True) as router:
+        router.get(BASE + path).respond(200, content=b"")
+        with pytest.raises(APIResponseValidationError):
+            await resolve(
+                client.posts.retrieve("p") if resource == "posts" else client.channels.list()
+            )
+
+
+async def test_empty_delete_response(client: Any) -> None:
+    with respx.mock(assert_all_called=True) as router:
+        router.delete(BASE + "/posts/p").respond(204)
+        assert await resolve(client.posts.delete("p")) is None
+
+
+def test_populated_recursive_comment_fixture() -> None:
+    comment = payload("Comment")
+    assert comment["parentId"] is not None
+    assert len(comment["replies"]) == 1
+    assert comment["replies"][0]["replies"] == []
+
+
+def test_populated_nested_post_fixture() -> None:
+    post = payload("Post")
+    channel = post["channels"][0]
+    assert channel["channelId"] is not None
+    assert channel["platform"] is not None
+    block = channel["blocks"][0]
+    assert block["media"][0]["altText"] is not None
+    assert block["mediaUserTags"]["test"][0]["username"]

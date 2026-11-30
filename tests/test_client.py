@@ -18,6 +18,22 @@ def test_missing_key(cls: Any, key: str | None) -> None:
         cls(api_key=key)
 
 
+@pytest.mark.parametrize("key", ["bk_test_SECRET\r\nX: 1", "bk_test_a b", "bk_test_é"])
+@pytest.mark.parametrize("env", [False, True])
+@pytest.mark.parametrize("cls", [Bulkit, AsyncBulkit])
+def test_invalid_key_rejected_before_http(
+    cls: Any, key: str, env: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("BULKIT_API_KEY", key)
+    with respx.mock(assert_all_called=False) as router:
+        router.route().respond(200)
+        with pytest.raises(BulkitError) as caught:
+            cls(**({} if env else {"api_key": key}))
+        assert key not in str(caught.value)
+        assert "SECRET" not in str(caught.value)
+        assert not router.calls
+
+
 @pytest.mark.parametrize("env", [False, True])
 async def test_configuration(
     asynchronous: bool, monkeypatch: pytest.MonkeyPatch, env: bool

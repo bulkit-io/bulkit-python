@@ -121,10 +121,23 @@ def _read_path(path: _PathLike) -> bytes:
         return f.read()
 
 
+def _read_exact(stream: BinaryIO, length: int) -> bytes:
+    """Read up to ``length`` bytes, looping over short reads; stops early only at EOF."""
+    chunks: list[bytes] = []
+    total = 0
+    while total < length:
+        chunk = stream.read(length - total)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        total += len(chunk)
+    return b"".join(chunks)
+
+
 def _read_path_range(path: _PathLike, offset: int, length: int) -> bytes:
     with open(path, "rb") as f:
         f.seek(offset)
-        return f.read(length)
+        return _read_exact(f, length)
 
 
 def _strip_idempotency_header(headers: Headers | None) -> Headers | None:
@@ -265,13 +278,18 @@ def _part_source(file: FileContent) -> _PartSource:
     start = stream.tell()
     end = stream.seek(0, os.SEEK_END)
     stream.seek(start)
+    # Seek+read and restore must never interleave, even with a reader thread that outlived
+    # its (cancelled) async task.
+    cursor_lock = threading.Lock()
 
     def read_stream(offset: int, length: int) -> bytes:
-        stream.seek(start + offset)
-        return stream.read(length)
+        with cursor_lock:
+            stream.seek(start + offset)
+            return _read_exact(stream, length)
 
     def restore_stream() -> None:
-        stream.seek(start)
+        with cursor_lock:
+            stream.seek(start)
 
     return _PartSource(
         size=end - start,
@@ -727,6 +745,11 @@ class Media(SyncAPIResource):
                         timeout=timeout,
                         max_retries=max_retries,
                     )
+                    if sorted(p.part_number for p in parts) != batch:
+                        raise BulkitError(
+                            "Server returned unexpected signed part numbers "
+                            f"{[p.part_number for p in parts]} for requested batch {batch}."
+                        )
                     futures: list[Future[None]] = [executor.submit(put_part, p) for p in parts]
                     for future in as_completed(futures):
                         future.result()
@@ -1187,7 +1210,16 @@ class AsyncMedia(AsyncAPIResource):
                     chunk = part_source.read(offset, length)
                 elif part_source.is_stream:
                     async with stream_lock:
-                        chunk = await asyncio.to_thread(part_source.read, offset, length)
+                        # Shield the reader thread and wait it out on cancellation, so the
+                        # lock is never released while a thread still moves the cursor.
+                        fut = asyncio.ensure_future(
+                            asyncio.to_thread(part_source.read, offset, length)
+                        )
+                        try:
+                            chunk = await asyncio.shield(fut)
+                        except BaseException:
+                            await asyncio.wait({fut})
+                            raise
                 else:
                     chunk = await asyncio.to_thread(part_source.read, offset, length)
                 return _check_chunk(chunk, length, part_number)
@@ -1215,6 +1247,11 @@ class AsyncMedia(AsyncAPIResource):
                     timeout=timeout,
                     max_retries=max_retries,
                 )
+                if sorted(p.part_number for p in parts) != batch:
+                    raise BulkitError(
+                        "Server returned unexpected signed part numbers "
+                        f"{[p.part_number for p in parts]} for requested batch {batch}."
+                    )
                 tasks = [asyncio.create_task(put_part(p)) for p in parts]
                 try:
                     if tasks:

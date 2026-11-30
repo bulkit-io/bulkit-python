@@ -275,7 +275,7 @@ def receive(request):
 Use Django's `request.headers`, **not `request.META`**: verification expects HTTP header
 names. Never deserialize and re-serialize the body before verifying. The default replay
 tolerance is 300 seconds; `tolerance_seconds=None` disables the timestamp check.
-Known events have typed payloads; future event types parse as `UnknownWebhookEvent`.
+Known events parse into typed payloads; new event types or forward-compatible payload changes fall back to `UnknownWebhookEvent` rather than failing verification.
 Use `client.webhooks.test(endpoint_id)` to test your receiver and
 `sign_webhook_payload(payload, secret)` to build signatures in local tests.
 

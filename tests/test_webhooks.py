@@ -78,6 +78,7 @@ def test_headers(name: str, sequence: bool) -> None:
         "t=5,v1=",
         "t=5,v1=é",
         "nonsense",
+        "t=" + "9" * 5000 + ",v1=x",
     ],
 )
 def test_malformed_signature(header: str) -> None:
@@ -113,3 +114,51 @@ def test_rejected_delivery(failure: str) -> None:
 def test_invalid_event_body(body: bytes) -> None:
     with pytest.raises(WebhookVerificationError):
         verify_webhook(body, {SIGNATURE_HEADER: sign_webhook_payload(body, SECRET)}, secret=SECRET)
+
+
+@pytest.mark.parametrize("kind", ["length", "signatures"])
+def test_signature_resource_caps(kind: str) -> None:
+    body = event_body("webhook.test")
+    signature = sign_webhook_payload(body, SECRET)
+    header = signature + ("," + "x" * 8192 if kind == "length" else ",v1=x" * 16)
+    with pytest.raises(WebhookVerificationError):
+        verify_webhook(body, {SIGNATURE_HEADER: header}, secret=SECRET)
+
+
+@pytest.mark.parametrize("event", ["post.published", "channel.needs_reconnect"])
+def test_authentic_schema_drift_preserves_envelope(event: str) -> None:
+    envelope = json.loads(event_body(event))
+    envelope["data"] = {"future": [1, {"field": "value"}]}
+    body = json.dumps(envelope).encode()
+    parsed = verify_webhook(
+        body, {SIGNATURE_HEADER: sign_webhook_payload(body, SECRET)}, secret=SECRET
+    )
+    assert type(parsed) is UnknownWebhookEvent
+    assert parsed.id == envelope["id"]
+    assert parsed.type == envelope["type"]
+    assert parsed.created_at == envelope["createdAt"]
+    assert parsed.data == envelope["data"]
+
+
+@pytest.mark.parametrize("missing", ["id", "type", "createdAt"])
+def test_authentic_incomplete_envelope(missing: str) -> None:
+    envelope = json.loads(event_body("post.published"))
+    del envelope[missing]
+    body = json.dumps(envelope).encode()
+    with pytest.raises(WebhookVerificationError):
+        verify_webhook(body, {SIGNATURE_HEADER: sign_webhook_payload(body, SECRET)}, secret=SECRET)
+
+
+def test_empty_header_sequence() -> None:
+    with pytest.raises(WebhookVerificationError):
+        verify_webhook(event_body("webhook.test"), {"X-Bulkit-Signature": []}, secret=SECRET)
+
+
+def test_non_mapping_headers() -> None:
+    body = event_body("webhook.test")
+
+    class EnvironHeaders:
+        def items(self) -> list[tuple[str, str]]:
+            return [("X-Bulkit-Signature", sign_webhook_payload(body, SECRET))]
+
+    assert verify_webhook(body, EnvironHeaders(), secret=SECRET).id == "evt_1"
