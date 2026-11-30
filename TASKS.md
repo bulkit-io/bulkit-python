@@ -1,7 +1,7 @@
 # `bulkit` Python SDK — Orca Execution Plan & File Ownership (`TASKS.md`)
 
 > **Orchestrator:** Gemini 4 Neon (Gatekeeper — owns `ARCHITECTURE.md`, `TASKS.md`, bootstrap skeleton, diff reviews, commits, and final verification).  
-> **Workers:** **Claude Code** (`claude`) and **Codex** (`codex`) dispatched via Orca (`--environment local --worktree path:/Users/redaantar/Projects/bulkit/bulkit-reserve/bulkit-python`).  
+> **Workers:** **Claude Code** (`claude`) and **Codex** (`codex`) dispatched via Orca (`--environment local --worktree path:./`).  
 > **Strict Rules:**
 > 1. Zero overlapping file ownership across parallel dispatches.
 > 2. **Tooling & Git Hygiene:** Workers MUST ONLY run `ruff`, `mypy`, `pyright`, or `pytest` against their explicitly owned file paths — NEVER run `ruff format .`, `ruff check --fix .`, `git add -A`, or `git commit`. The Orchestrator runs full-repo checks and commits at each Gate boundary.
@@ -11,7 +11,7 @@
 ## Gate 1 — Repo Bootstrap, Blueprint & Adversarial Review — COMPLETE
 
 - [x] Inspect Node.js reference SDK (`../bulkit`) and canonical `openapi.json` (34 operations, 64 schemas, 83 error codes).
-- [x] Initialize `/Users/redaantar/Projects/bulkit/bulkit-reserve/bulkit-python` Git repository on `main` and register in Orca.
+- [x] Initialize `bulkit-python` Git repository on `main` and register in Orca.
 - [x] Copy canonical OpenAPI spec to `spec/openapi.json` + add `.gitignore`, `LICENSE`, `ARCHITECTURE.md`, `TASKS.md`.
 - [x] Claude Code adversarial review of `ARCHITECTURE.md` and `TASKS.md` (caught B1–B8 & N1–N12).
 - [x] Applied all B1–B8 and N1–N11 fixes into `ARCHITECTURE.md` and `TASKS.md`.
