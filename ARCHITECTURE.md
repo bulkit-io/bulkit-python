@@ -206,9 +206,9 @@ classDiagram
       api_key: str | None = None,
       base_url: str | None = None,
       timeout: float | httpx.Timeout = DEFAULT_TIMEOUT,  # 60.0 (per-phase httpx.Timeout)
-      max_retries: int = DEFAULT_MAX_RETRIES,             # 2 (3 total attempts)
+      max_retries: int = DEFAULT_MAX_RETRIES,  # 2 (3 total attempts)
       default_headers: Mapping[str, str] | None = None,
-      http_client: httpx.Client | None = None,            # httpx.AsyncClient for AsyncBulkit
+      http_client: httpx.Client | None = None,  # httpx.AsyncClient for AsyncBulkit
   ) -> None: ...
   ```
 - **Environment resolution:**

@@ -1218,12 +1218,18 @@ class AsyncMedia(AsyncAPIResource):
                 tasks = [asyncio.create_task(put_part(p)) for p in parts]
                 try:
                     if tasks:
-                        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
+                        done, pending = await asyncio.wait(
+                            tasks, return_when=asyncio.FIRST_EXCEPTION
+                        )
+                        # result() re-raises a failed part's exception, and raises
+                        # CancelledError for a cancelled part, so neither reaches complete().
                         for task in tasks:
-                            if task in done and not task.cancelled():
-                                exc = task.exception()
-                                if exc is not None:
-                                    raise exc
+                            if task in done:
+                                task.result()
+                        if pending:
+                            raise BulkitError(
+                                f"{len(pending)} part upload(s) did not finish; aborting."
+                            )
                 finally:
                     # Cancel siblings and wait for them so no PUT races with abort().
                     for task in tasks:
