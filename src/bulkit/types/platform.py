@@ -103,3 +103,4 @@ class Platform(BulkitModel):
     limits: PlatformLimits
     post_types: list[PostType]
     continuation_noun: str
+    deletes_data_on_disconnect: bool = False

@@ -20,6 +20,7 @@ class Channel(BulkitModel):
     name: str
     username: str | None
     needs_reconnect: bool
+    revoked_at: str | None = None
     metrics_status: ChannelMetricsStatus
     manage_status: ChannelFeatureStatus
     continuation_status: ChannelFeatureStatus
