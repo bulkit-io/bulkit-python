@@ -80,7 +80,7 @@ async def test_headers_and_secret_safety(asynchronous: bool, casing: str) -> Non
             assert headers["authorization"] == "Bearer " + KEY
             assert headers.get_list("authorization") == ["Bearer " + KEY]
             assert headers["accept"] == "application/json"
-            assert headers["user-agent"] == "bulkit-python/0.1.0"
+            assert headers["user-agent"] == f"bulkit-python/{bulkit.__version__}"
             assert headers["x-default"] == "one"
             assert headers["x-order"] == "extra"
             assert KEY not in repr(caught.value) + str(caught.value)
